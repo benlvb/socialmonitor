@@ -1,4 +1,4 @@
-import { TransientError, clampFutureDate, errorFromStatus, type ItemRef, type MetricsRow, type RawItem } from "@socialmonitor/shared";
+import { SystemicError, TransientError, clampFutureDate, errorFromStatus, type ItemRef, type MetricsRow, type RawItem } from "@socialmonitor/shared";
 import type { Db } from "@socialmonitor/db";
 import { getStreamState, hasEventToday, updateStreamMeta, type MonitorRow, type TargetRow } from "../db/repos";
 import { logEvent } from "../events";
@@ -84,7 +84,22 @@ async function apiGet(key: string, pathname: string, params: Record<string, stri
   } catch (err) {
     throw new TransientError(`x fetch failed: ${String(err)}`);
   }
-  if (!res.ok) throw errorFromStatus(res.status, await res.text().then((t) => t.slice(0, 300)));
+  if (!res.ok) {
+    const body = await res.text();
+    if (res.status === 410) {
+      // Only a provider shutdown should count towards the stream breaker.
+      let code: unknown;
+      try {
+        code = JSON.parse(body)?.code;
+      } catch {
+        // Unstructured errors keep the normal status mapping.
+      }
+      if (code === "service_discontinued") {
+        throw new SystemicError("TwitterAPI.io has permanently discontinued service (410)");
+      }
+    }
+    throw errorFromStatus(res.status, body.slice(0, 300));
+  }
   return res.json();
 }
 

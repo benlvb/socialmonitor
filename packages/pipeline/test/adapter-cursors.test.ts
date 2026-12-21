@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SystemicError, TransientError, parseMonitorConfig } from "@socialmonitor/shared";
+import { PerItemError, SystemicError, TransientError, parseMonitorConfig } from "@socialmonitor/shared";
 import { fakeSql, stubFetch } from "./helpers/fake-sql";
 import type { MonitorRow, TargetRow } from "../src/db/repos";
 import { xAdapter } from "../src/adapters/x";
@@ -78,6 +78,25 @@ describe("X cursor semantics", () => {
     expect(r.items).toEqual([]);
     expect(Number(r.nextCursor)).toBeGreaterThan(1_700_000_000);
     expect(s.urls).toHaveLength(0); // no API call at all
+  });
+
+  it.each([
+    [410, "service_discontinued", SystemicError],
+    [410, "tweet_deleted", PerItemError],
+    [503, "service_discontinued", TransientError],
+  ] as const)("classifies a failed X page (%i, %s) without returning a partial window", async (status, code, error) => {
+    const s = stubFetch([
+      { match: /advanced_search/, response: { body: {
+        tweets: [tweet("2", "2026-08-20T12:00:00Z")], has_next_page: true, next_cursor: "PAGE2",
+      } } },
+      { match: /cursor=PAGE2/, response: { status, body: { code } } },
+    ]);
+    restore = s.restore;
+    await expect(xAdapter.fetch({
+      sql: fakeSql().db, monitor: monitorWith(), stream: { stream: "search/t1", target: target() },
+      cursor: "1000", cursorMeta: {},
+    })).rejects.toBeInstanceOf(error);
+    expect(s.urls).toHaveLength(2);
   });
 
   it("a COMPLETE window advances the cursor to the newest item", async () => {
